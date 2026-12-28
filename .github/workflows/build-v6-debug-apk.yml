@@ -150,7 +150,7 @@ jobs:
               module_root = roots[0][1]
               candidates = {
                   element.get("name"): element
-                  for _, root in roots
+                  for _, root in roots[:len(default_resource_files)]
                   for element in root
                   if element.tag == "string"
               }
