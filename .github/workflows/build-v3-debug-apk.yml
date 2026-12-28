@@ -1,0 +1,145 @@
+name: Build v3 debug APK
+
+on:
+  push:
+    branches:
+      - copilot/build-v3-debug-20261228
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out source archive
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Extract v3 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gapnoo-v3"
+          cat v3/v3.zip.000 v3/v3.zip.001 > "$RUNNER_TEMP/v3.zip"
+          unzip -q "$RUNNER_TEMP/v3.zip" -d "$RUNNER_TEMP/gapnoo-v3"
+
+      - name: Restore source submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gapnoo-v3"
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          config = subprocess.check_output(
+              ["git", "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.(path|url|branch)$"],
+              text=True,
+          )
+          modules = {}
+          for line in config.splitlines():
+              key, value = line.split(None, 1)
+              match = re.fullmatch(r"submodule\.(.+)\.(path|url|branch)", key)
+              if match:
+                  modules.setdefault(match.group(1), {})[match.group(2)] = value
+
+          for name, module in modules.items():
+              path = module.get("path")
+              url = module.get("url")
+              if not path or not url:
+                  raise SystemExit(f"Incomplete submodule declaration: {name}")
+              destination = Path(path)
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              command = ["git", "clone", "--depth", "1"]
+              if module.get("branch"):
+                  command.extend(["--branch", module["branch"]])
+              command.extend([url, str(destination)])
+              print(f"Restoring {path} from {url}", flush=True)
+              subprocess.run(command, check=True)
+          PY
+
+      - name: Prepare local debug configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gapnoo-v3"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          mkdir -p TMessagesProj/config
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -storepass android \
+            -alias androidkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          packages = [
+              "org.telegram.messenger",
+              "org.telegram.messenger.beta",
+              "org.telegram.messenger.web",
+          ]
+          clients = []
+          for index, package in enumerate(packages, 1):
+              clients.append({
+                  "client_info": {
+                      "mobilesdk_app_id": f"1:123456789012:android:{index:032x}",
+                      "android_client_info": {"package_name": package},
+                  },
+                  "api_key": [{"current_key": "debug-placeholder"}],
+              })
+          config = {
+              "project_info": {
+                  "project_number": "123456789012",
+                  "project_id": "gapnoo-debug-placeholder",
+                  "storage_bucket": "gapnoo-debug-placeholder.appspot.com",
+              },
+              "client": clients,
+          }
+          encoded = json.dumps(config)
+          Path("TMessagesProj/google-services.json").write_text(encoded)
+          Path("TMessagesProj_AppStandalone/google-services.json").write_text(encoded)
+          PY
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gapnoo-v3"
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug \
+            --no-daemon \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: gapnoo-v3-debug-apk
+          path: ${{ runner.temp }}/gapnoo-v3/TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 3
