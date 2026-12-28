@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - copilot/build-v6-gapnoo-20261228
+  workflow_dispatch:
 
 permissions:
   contents: read
