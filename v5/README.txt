@@ -10,11 +10,12 @@
 این نسخه به تغییرات بک‌اند در lib/Chat.php نیاز دارد (other_is_bot و created_unix)؛ تا وقتی روی سرور نباشد، نشان دادن ربات‌ها و زمان پیام‌ها درست نیست.
 
 فایل zip سورس به دو تکه تقسیم شده (هر تکه زیر ۱۰۰ مگابایت):
-  v5.zip.000 و v5.zip.001 (در واقع همان v4.zip.000 و v4.zip.001 از نسخه‌ی جاری سورس)
+  v5.zip.000
+  v5.zip.001
 
 برای ساختن فایل اصلی زیپ (کنار هم گذاشتن تکه‌ها):
-  Linux/macOS:   cat v4.zip.000 v4.zip.001 > v4.zip
-  Windows (cmd): copy /b v4.zip.000 + v4.zip.001 v4.zip
+  Linux/macOS:   cat v5.zip.000 v5.zip.001 > v5.zip
+  Windows (cmd): copy /b v5.zip.000 + v5.zip.001 v5.zip
 
 کلید امضا، google-services.json و local.properties داخل آن نیستند.
 زیرماژول‌های git (tlottie، ffmpeg، webrtc و ...) داخل این زیپ نیستند؛ باید جداگانه دانلود شوند.
