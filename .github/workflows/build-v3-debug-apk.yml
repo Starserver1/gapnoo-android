@@ -24,10 +24,15 @@ jobs:
             /opt/ghc \
             /opt/hostedtoolcache/CodeQL \
             /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /usr/local/.ghcup \
             /usr/local/lib/android/sdk/emulator \
             /usr/local/lib/android/sdk/system-images
           sudo apt-get clean
           df -h /
+          sudo du -sh /home/runner /opt/hostedtoolcache /usr/local/lib/android/sdk 2>/dev/null || true
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -104,6 +109,18 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/gapnoo-v3"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          marker = "'-DANDROID_PLATFORM=android-23'"
+          flags = ", '-DCMAKE_CXX_FLAGS_DEBUG=-g0', '-DCMAKE_C_FLAGS_DEBUG=-g0'"
+          for name in ("TMessagesProj/build.gradle", "TMessagesProj_AppStandalone/build.gradle"):
+              path = Path(name)
+              text = path.read_text()
+              if marker not in text:
+                  raise SystemExit(f"Could not find CMake arguments in {name}")
+              path.write_text(text.replace(marker, marker + flags, 1))
+          PY
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           mkdir -p TMessagesProj/config
           keytool -genkeypair -v \
