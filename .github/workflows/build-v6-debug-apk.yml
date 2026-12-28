@@ -108,6 +108,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import re
+          import xml.etree.ElementTree as ET
 
           properties = Path("gradle.properties")
           text = properties.read_text()
@@ -121,6 +122,65 @@ jobs:
               if count != 1:
                   raise SystemExit(f"Could not set {key} in gradle.properties")
           properties.write_text(text)
+
+          default_resource_files = [
+              Path("TMessagesProj/src/main/res/values/strings.xml"),
+              Path("TMessagesProj_AppStandalone/src/main/res/values/strings.xml"),
+          ]
+          resource_files = list(default_resource_files)
+          for project in ("TMessagesProj", "TMessagesProj_AppStandalone"):
+              resource_files.extend(
+                  Path(project, "src/main/res").glob("values-*/strings.xml")
+              )
+          roots = [(path, ET.parse(path).getroot()) for path in resource_files]
+          resource_names = {
+              element.get("name")
+              for _, root in roots
+              for element in root
+              if element.tag == "string"
+          }
+          java_references = set()
+          for source in Path("TMessagesProj/src/main/java").rglob("*.java"):
+              java_references.update(
+                  re.findall(r"\bR\.string\.([A-Za-z0-9_]+)", source.read_text(errors="replace"))
+              )
+          missing_names = sorted(java_references - resource_names)
+          if missing_names:
+              module_file = default_resource_files[0]
+              module_root = roots[0][1]
+              candidates = {
+                  element.get("name"): element
+                  for _, root in roots
+                  for element in root
+                  if element.tag == "string"
+              }
+              aliases = []
+              for name in missing_names:
+                  renamed = name.replace("Telegram", "Gapnoo")
+                  source = candidates.get(renamed)
+                  if source is None:
+                      continue
+                  alias = ET.fromstring(ET.tostring(source, encoding="unicode"))
+                  alias.set("name", name)
+                  aliases.append(alias)
+              if aliases:
+                  module_root.extend(aliases)
+                  ET.register_namespace("tools", "http://schemas.android.com/tools")
+                  module_file.write_text(
+                      ET.tostring(module_root, encoding="unicode", xml_declaration=True) + "\n"
+                  )
+              print(f"Restored {len(aliases)} legacy string IDs as Gapnoo-valued aliases", flush=True)
+
+          rest_file = Path("TMessagesProj/src/main/java/org/telegram/tgnet/GapnooRest.java")
+          text = rest_file.read_text()
+          for old, new in (
+              ("starsTopupAsync(int stars,", "starsTopupAsync(long stars,"),
+              ("starsTopup(int stars)", "starsTopup(long stars)"),
+          ):
+              if old not in text:
+                  raise SystemExit(f"Could not update Stars amount type in GapnooRest: {old}")
+              text = text.replace(old, new, 1)
+          rest_file.write_text(text)
 
           app_file = Path("TMessagesProj_AppStandalone/build.gradle")
           text = app_file.read_text()
