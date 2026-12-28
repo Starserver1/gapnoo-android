@@ -44,6 +44,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/gapnoo-v3"
           cat v3/v3.zip.000 v3/v3.zip.001 > "$RUNNER_TEMP/v3.zip"
           unzip -q "$RUNNER_TEMP/v3.zip" -d "$RUNNER_TEMP/gapnoo-v3"
+          sed -i \
+            's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "arm64-v8a"/' \
+            "$RUNNER_TEMP/gapnoo-v3/TMessagesProj_AppStandalone/build.gradle"
 
       - name: Restore source submodules
         shell: bash
