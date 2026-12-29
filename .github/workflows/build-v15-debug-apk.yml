@@ -191,6 +191,17 @@ jobs:
               raise SystemExit("Could not remove debug application ID suffix")
           app_file.write_text(text[:debug_start] + debug_block + text[standalone_start:])
 
+          rest_file = Path("TMessagesProj/src/main/java/org/telegram/tgnet/GapnooRest.java")
+          text = rest_file.read_text()
+          for old, new in (
+              ("starsTopupAsync(int stars,", "starsTopupAsync(long stars,"),
+              ("starsTopup(int stars)", "starsTopup(long stars)"),
+          ):
+              if old not in text:
+                  raise SystemExit(f"Could not update Stars amount type in GapnooRest: {old}")
+              text = text.replace(old, new, 1)
+          rest_file.write_text(text)
+
           for name in ("TMessagesProj/build.gradle", "TMessagesProj_AppStandalone/build.gradle"):
               path = Path(name)
               text = path.read_text()
@@ -249,29 +260,12 @@ jobs:
             -keysize 2048 \
             -validity 10000 \
             -dname "CN=GapNoo,O=GapNoo,C=US"
-          test -s TMessagesProj/config/release.keystore
 
       - name: Build debug APK
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/gapnoo-v15/Telegram"
-          keystore="TMessagesProj/config/release.keystore"
-          mkdir -p "$(dirname "$keystore")"
-          if [[ ! -s "$keystore" ]]; then
-            echo "Recreating missing temporary signing keystore" >&2
-            keytool -genkeypair -v \
-              -keystore "$keystore" \
-              -storepass:env SIGNING_PASSWORD \
-              -alias gapnoo \
-              -keypass:env SIGNING_PASSWORD \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=GapNoo,O=GapNoo,C=US"
-          fi
-          test -s "$keystore"
-          keytool -list -keystore "$keystore" -storepass:env SIGNING_PASSWORD >/dev/null
           ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug \
             --no-daemon \
             --stacktrace \
