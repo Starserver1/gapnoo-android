@@ -1,0 +1,280 @@
+name: Build v15 debug APK (temporary signing)
+
+on:
+  push:
+    branches:
+      - copilot/build-v15-gapnoo-20261229
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out source archive
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /usr/local/.ghcup \
+            /usr/local/lib/android/sdk/emulator \
+            /usr/local/lib/android/sdk/system-images
+          sudo apt-get clean
+          df -h /
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Extract v15 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gapnoo-v15"
+          cat v15/v15.zip.000 v15/v15.zip.001 > "$RUNNER_TEMP/v15.zip"
+          unzip -q "$RUNNER_TEMP/v15.zip" -d "$RUNNER_TEMP/gapnoo-v15"
+
+      - name: Restore source submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gapnoo-v15/Telegram"
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          config = subprocess.check_output(
+              ["git", "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.(path|url|branch)$"],
+              text=True,
+          )
+          modules = {}
+          for line in config.splitlines():
+              key, value = line.split(None, 1)
+              match = re.fullmatch(r"submodule\.(.+)\.(path|url|branch)", key)
+              if match:
+                  modules.setdefault(match.group(1), {})[match.group(2)] = value
+
+          for name, module in modules.items():
+              path = module.get("path")
+              url = module.get("url")
+              if not path or not url:
+                  raise SystemExit(f"Incomplete submodule declaration: {name}")
+              destination = Path(path)
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              command = ["git", "clone", "--depth", "1"]
+              branch = module.get("branch")
+              if path == "TMessagesProj_Modules/media":
+                  branch = "telegram-v1.11.1-ffmpeg"
+              if branch:
+                  command.extend(["--branch", branch])
+              command.extend([url, str(destination)])
+              print(f"Restoring {path}", flush=True)
+              subprocess.run(command, check=True)
+          PY
+
+      - name: Configure v15 package and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gapnoo-v15/Telegram"
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          properties = Path("gradle.properties")
+          text = properties.read_text()
+          for key, value in {
+              "APP_VERSION_CODE": "110",
+              "APP_VERSION_NAME": "1.1.0",
+              "APP_PACKAGE": "GapNoo.com",
+          }.items():
+              text, count = re.subn(
+                  rf"^{key}=.*$", f"{key}={value}", text, count=1, flags=re.MULTILINE
+              )
+              if count != 1:
+                  raise SystemExit(f"Could not set {key} in gradle.properties")
+          properties.write_text(text)
+
+          default_resource_files = [
+              Path("TMessagesProj/src/main/res/values/strings.xml"),
+              Path("TMessagesProj_AppStandalone/src/main/res/values/strings.xml"),
+          ]
+          resource_files = list(default_resource_files)
+          for project in ("TMessagesProj", "TMessagesProj_AppStandalone"):
+              resource_files.extend(Path(project, "src/main/res").glob("values-*/strings.xml"))
+          roots = [(path, ET.parse(path).getroot()) for path in resource_files]
+          resource_names = {
+              element.get("name")
+              for _, root in roots
+              for element in root
+              if element.tag == "string"
+          }
+          java_references = set()
+          for source in Path("TMessagesProj/src/main/java").rglob("*.java"):
+              java_references.update(
+                  re.findall(r"\bR\.string\.([A-Za-z0-9_]+)", source.read_text(errors="replace"))
+              )
+          missing_names = sorted(java_references - resource_names)
+          if missing_names:
+              module_file = default_resource_files[0]
+              module_root = roots[0][1]
+              candidates = {
+                  element.get("name"): element
+                  for _, root in roots[:len(default_resource_files)]
+                  for element in root
+                  if element.tag == "string"
+              }
+              aliases = []
+              for name in missing_names:
+                  source = candidates.get(name.replace("Telegram", "Gapnoo"))
+                  if source is not None:
+                      alias = ET.fromstring(ET.tostring(source, encoding="unicode"))
+                      alias.set("name", name)
+                      aliases.append(alias)
+              if aliases:
+                  module_root.extend(aliases)
+                  ET.register_namespace("tools", "http://schemas.android.com/tools")
+                  module_file.write_text(
+                      ET.tostring(module_root, encoding="unicode", xml_declaration=True) + "\n"
+                  )
+              print(f"Restored {len(aliases)} legacy string IDs", flush=True)
+
+          app_file = Path("TMessagesProj_AppStandalone/build.gradle")
+          text = app_file.read_text()
+          build_types = text.index("    buildTypes {")
+          debug_start = text.index("        debug {", build_types)
+          standalone_start = text.index("        standalone {", debug_start)
+          debug_block = text[debug_start:standalone_start]
+          debug_block, count = re.subn(
+              r'^\s*applicationIdSuffix "\.web"\s*\n',
+              "",
+              debug_block,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              raise SystemExit("Could not remove debug application ID suffix")
+          app_file.write_text(text[:debug_start] + debug_block + text[standalone_start:])
+
+          for name in ("TMessagesProj/build.gradle", "TMessagesProj_AppStandalone/build.gradle"):
+              path = Path(name)
+              text = path.read_text()
+              marker = "'-DANDROID_PLATFORM=android-23'"
+              flags = ", '-DCMAKE_CXX_FLAGS_DEBUG=-g0', '-DCMAKE_C_FLAGS_DEBUG=-g0'"
+              if marker not in text:
+                  raise SystemExit(f"Could not find CMake arguments in {name}")
+              path.write_text(text.replace(marker, marker + flags, 1))
+
+          standalone_file = Path("TMessagesProj_AppStandalone/build.gradle")
+          text = standalone_file.read_text()
+          text, count = re.subn(
+              r'abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"',
+              'abiFilters "arm64-v8a"',
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("Could not restrict the debug APK to arm64")
+          standalone_file.write_text(text)
+          PY
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          mkdir -p TMessagesProj/config
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          packages = ["GapNoo.com"]
+          clients = []
+          for index, package in enumerate(packages, 1):
+              clients.append({
+                  "client_info": {
+                      "mobilesdk_app_id": f"1:123456789012:android:{index:032x}",
+                      "android_client_info": {"package_name": package},
+                  },
+                  "api_key": [{"current_key": "debug-placeholder"}],
+              })
+          config = {
+              "project_info": {
+                  "project_number": "123456789012",
+                  "project_id": "gapnoo-debug-placeholder",
+                  "storage_bucket": "gapnoo-debug-placeholder.appspot.com",
+              },
+              "client": clients,
+          }
+          encoded = json.dumps(config)
+          Path("TMessagesProj/google-services.json").write_text(encoded)
+          Path("TMessagesProj_AppStandalone/google-services.json").write_text(encoded)
+          PY
+          export SIGNING_PASSWORD="$(openssl rand -hex 32)"
+          echo "SIGNING_PASSWORD=$SIGNING_PASSWORD" >> "$GITHUB_ENV"
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/gapnoo-temporary.keystore \
+            -storepass:env SIGNING_PASSWORD \
+            -alias gapnoo \
+            -keypass:env SIGNING_PASSWORD \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=GapNoo,O=GapNoo,C=US"
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gapnoo-v15/Telegram"
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug \
+            --no-daemon \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g"
+
+      - name: Sign and verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/gapnoo-v15/Telegram/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk"
+          output="$RUNNER_TEMP/gapnoo-v15-1.1.0-signed.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$RUNNER_TEMP/gapnoo-v15/Telegram/TMessagesProj/config/gapnoo-temporary.keystore" \
+            --ks-key-alias gapnoo \
+            --ks-pass env:SIGNING_PASSWORD \
+            --key-pass env:SIGNING_PASSWORD \
+            --out "$output" \
+            "$source"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$output"
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: gapnoo-v15-1.1.0-temporary-signed-apk
+          path: ${{ runner.temp }}/gapnoo-v15-1.1.0-signed.apk
+          if-no-files-found: error
+          retention-days: 3
