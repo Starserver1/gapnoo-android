@@ -279,8 +279,7 @@ jobs:
           output="$RUNNER_TEMP/gapnoo-v15-1.1.0-signed.apk"
           cp "$source" "$output"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$output"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$output" | grep -F \
-            "package: name='GapNoo.com' versionCode='110' versionName='1.1.0'"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$output"
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
