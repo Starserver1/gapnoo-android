@@ -181,7 +181,7 @@ jobs:
           standalone_start = text.index("        standalone {", debug_start)
           debug_block = text[debug_start:standalone_start]
           debug_block, count = re.subn(
-              r'^\s*applicationIdSuffix "\.web"\s*\n',
+              r'^\s*applicationIdSuffix "\\.web"\s*\n',
               "",
               debug_block,
               count=1,
@@ -249,12 +249,29 @@ jobs:
             -keysize 2048 \
             -validity 10000 \
             -dname "CN=GapNoo,O=GapNoo,C=US"
+          test -s TMessagesProj/config/release.keystore
 
       - name: Build debug APK
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/gapnoo-v15/Telegram"
+          keystore="TMessagesProj/config/release.keystore"
+          mkdir -p "$(dirname "$keystore")"
+          if [[ ! -s "$keystore" ]]; then
+            echo "Recreating missing temporary signing keystore" >&2
+            keytool -genkeypair -v \
+              -keystore "$keystore" \
+              -storepass:env SIGNING_PASSWORD \
+              -alias gapnoo \
+              -keypass:env SIGNING_PASSWORD \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=GapNoo,O=GapNoo,C=US"
+          fi
+          test -s "$keystore"
+          keytool -list -keystore "$keystore" -storepass:env SIGNING_PASSWORD >/dev/null
           ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug \
             --no-daemon \
             --stacktrace \
