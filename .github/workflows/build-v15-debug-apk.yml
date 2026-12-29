@@ -181,7 +181,7 @@ jobs:
           standalone_start = text.index("        standalone {", debug_start)
           debug_block = text[debug_start:standalone_start]
           debug_block, count = re.subn(
-              r'^\s*applicationIdSuffix "\\.web"\s*\n',
+              r'^\s*applicationIdSuffix "\.web"\s*\n',
               "",
               debug_block,
               count=1,
