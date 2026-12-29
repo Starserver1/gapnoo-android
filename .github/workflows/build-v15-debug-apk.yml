@@ -105,8 +105,11 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/gapnoo-v15/Telegram"
+          export SIGNING_PASSWORD="$(openssl rand -hex 32)"
+          echo "SIGNING_PASSWORD=$SIGNING_PASSWORD" >> "$GITHUB_ENV"
           python3 - <<'PY'
           from pathlib import Path
+          import os
           import re
           import xml.etree.ElementTree as ET
 
@@ -116,6 +119,9 @@ jobs:
               "APP_VERSION_CODE": "110",
               "APP_VERSION_NAME": "1.1.0",
               "APP_PACKAGE": "GapNoo.com",
+              "RELEASE_KEY_ALIAS": "gapnoo",
+              "RELEASE_KEY_PASSWORD": os.environ["SIGNING_PASSWORD"],
+              "RELEASE_STORE_PASSWORD": os.environ["SIGNING_PASSWORD"],
           }.items():
               text, count = re.subn(
                   rf"^{key}=.*$", f"{key}={value}", text, count=1, flags=re.MULTILINE
@@ -234,10 +240,8 @@ jobs:
           Path("TMessagesProj/google-services.json").write_text(encoded)
           Path("TMessagesProj_AppStandalone/google-services.json").write_text(encoded)
           PY
-          export SIGNING_PASSWORD="$(openssl rand -hex 32)"
-          echo "SIGNING_PASSWORD=$SIGNING_PASSWORD" >> "$GITHUB_ENV"
           keytool -genkeypair -v \
-            -keystore TMessagesProj/config/gapnoo-temporary.keystore \
+            -keystore TMessagesProj/config/release.keystore \
             -storepass:env SIGNING_PASSWORD \
             -alias gapnoo \
             -keypass:env SIGNING_PASSWORD \
@@ -262,14 +266,10 @@ jobs:
           set -euo pipefail
           source="$RUNNER_TEMP/gapnoo-v15/Telegram/TMessagesProj_AppStandalone/build/outputs/apk/afat/debug/app.apk"
           output="$RUNNER_TEMP/gapnoo-v15-1.1.0-signed.apk"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
-            --ks "$RUNNER_TEMP/gapnoo-v15/Telegram/TMessagesProj/config/gapnoo-temporary.keystore" \
-            --ks-key-alias gapnoo \
-            --ks-pass env:SIGNING_PASSWORD \
-            --key-pass env:SIGNING_PASSWORD \
-            --out "$output" \
-            "$source"
+          cp "$source" "$output"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$output"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$output" | grep -F \
+            "package: name='GapNoo.com' versionCode='110' versionName='1.1.0'"
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
